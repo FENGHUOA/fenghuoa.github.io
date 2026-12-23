@@ -1,0 +1,21 @@
+{
+  "title": "拾光笔记",
+  "kicker": "PERSONAL BLOG",
+  "subtitle": "写点想留下的东西",
+  "description": "一个纯静态的个人博客，记录技术、阅读与生活。",
+  "author": "your-name",
+  "footer": "Just writing.",
+  "authorPath": "zx",
+  "repo": {
+    "owner": "your-name",
+    "name": "your-repo",
+    "branch": "main"
+  },
+  "background": {
+    "mode": "single",
+    "interval": 10,
+    "overlay": 0.55,
+    "blur": 0,
+    "images": []
+  }
+}

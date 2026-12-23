@@ -1,0 +1,15 @@
+{
+  "name": "static-blog",
+  "version": "1.0.0",
+  "private": true,
+  "description": "纯静态个人博客：Markdown 写作为主，GitHub Actions 自动构建并部署到 GitHub Pages，附带 PAT 驱动的作者模式。",
+  "type": "module",
+  "scripts": {
+    "build": "node src/build.mjs",
+    "dev": "node src/build.mjs --serve",
+    "serve": "node src/build.mjs --serve"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
