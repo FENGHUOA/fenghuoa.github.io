@@ -16,6 +16,8 @@
     "interval": 10,
     "overlay": 0.55,
     "blur": 0,
-    "images": []
+    "images": [
+      "assets/bg/my0b9si7-img.jpg"
+    ]
   }
 }
