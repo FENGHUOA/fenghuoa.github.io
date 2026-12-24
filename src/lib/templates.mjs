@@ -206,12 +206,43 @@ export function authorContent() {
           <span>正文 Markdown</span>
           <div class="editor-tools">
             <label class="btn btn-sm file-btn">导入本地 .md<input id="md-file" type="file" accept=".md,.markdown,.txt" hidden></label>
+            <label class="btn btn-sm file-btn">上传图片<input id="md-image-file" type="file" accept="image/*" multiple hidden></label>
             <button id="btn-preview" class="btn btn-sm" type="button">预览</button>
             <button id="btn-clear" class="btn btn-sm" type="button">清空</button>
           </div>
         </div>
+
+        <div class="md-toolbar" id="md-toolbar">
+          <button class="btn btn-sm md-btn" data-md="bold" type="button" title="加粗">B</button>
+          <button class="btn btn-sm md-btn" data-md="italic" type="button" title="斜体">I</button>
+          <button class="btn btn-sm md-btn" data-md="h2" type="button" title="二级标题">H2</button>
+          <button class="btn btn-sm md-btn" data-md="h3" type="button" title="三级标题">H3</button>
+          <button class="btn btn-sm md-btn" data-md="quote" type="button">引用</button>
+          <button class="btn btn-sm md-btn" data-md="code" type="button">行内代码</button>
+          <button class="btn btn-sm md-btn" data-md="codeblock" type="button">代码块</button>
+          <button class="btn btn-sm md-btn" data-md="ul" type="button">无序列表</button>
+          <button class="btn btn-sm md-btn" data-md="ol" type="button">有序列表</button>
+          <button class="btn btn-sm md-btn" data-md="link" type="button">链接</button>
+          <button class="btn btn-sm md-btn" data-md="image" type="button">图片链接</button>
+          <button class="btn btn-sm md-btn" data-md="table" type="button">表格</button>
+          <button class="btn btn-sm md-btn" data-md="hr" type="button">分割线</button>
+        </div>
+
         <textarea id="post-body" class="editor" spellcheck="false" placeholder="## 小标题&#10;&#10;开始写作……"></textarea>
-        <p class="hint editor-hint">支持 GFM 常用语法：标题、列表、表格、代码块、引用、图片、链接。直接导入本地 .md 文件也可自动解析 Front Matter。</p>
+        <p class="hint editor-hint">支持 GFM 常用语法；可以直接把图片<b>拖进编辑器</b>或 <b>Ctrl+V 粘贴截图</b>，会自动上传到 <code>assets/img/</code> 并插入图片链接。</p>
+
+        <div class="img-tasks" id="img-tasks" hidden>
+          <div class="editor-head">
+            <span>正文图片</span>
+            <span class="hint" id="img-tasks-summary"></span>
+          </div>
+          <div class="img-task-list" id="img-task-list"></div>
+          <div class="row">
+            <label class="btn btn-sm file-btn">选择本地图片文件<input id="img-task-files" type="file" accept="image/*" multiple hidden></label>
+            <button id="btn-img-remote" class="btn btn-sm" type="button">转存远程图片</button>
+            <span id="img-task-msg" class="msg"></span>
+          </div>
+        </div>
       </div>
 
       <div class="preview-wrap" id="preview-wrap" hidden>

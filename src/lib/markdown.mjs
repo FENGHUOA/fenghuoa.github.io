@@ -322,6 +322,18 @@ function renderBlocks(lines) {
 
     // HTML 块（独占一行的原始 HTML）
     if (RE_HTML_BLOCK.test(line)) {
+      // HTML 注释按 CommonMark 规则单独成块：到包含 --> 的那一行为止
+      if (/^ {0,3}<!--/.test(line)) {
+        const buf = [];
+        while (i < lines.length) {
+          buf.push(lines[i]);
+          const closed = lines[i].includes('-->');
+          i++;
+          if (closed) break;
+        }
+        out.push(buf.join('\n'));
+        continue;
+      }
       const buf = [];
       while (i < lines.length && lines[i].trim()) {
         buf.push(lines[i]);

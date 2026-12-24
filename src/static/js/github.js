@@ -150,6 +150,59 @@ export class GitHubRepo {
     });
   }
 
+  /** 批量提交多个文件（Git Data API，一次 commit；单文件回退到 Contents API） */
+  async putFiles(files, message) {
+    if (!files || !files.length) return null;
+    const base = `/repos/${this.owner}/${this.repo}`;
+
+    if (files.length === 1) {
+      const f = files[0];
+      let sha;
+      try {
+        const meta = await this.getFileMeta(f.path);
+        sha = Array.isArray(meta) ? undefined : meta.sha;
+      } catch (err) {
+        if (err.status !== 404) throw err;
+      }
+      return this.putFile(f.path, { base64: f.base64, message, sha });
+    }
+
+    const ref = await this.request(`${base}/git/ref/heads/${encPath(this.branch)}`);
+    const headSha = ref.object.sha;
+    const headCommit = await this.request(`${base}/git/commits/${headSha}`);
+
+    const treeEntries = [];
+    for (const f of files) {
+      const blob = await this.request(`${base}/git/blobs`, {
+        method: 'POST',
+        body: { content: f.base64, encoding: 'base64' },
+      });
+      treeEntries.push({ path: f.path, mode: '100644', type: 'blob', sha: blob.sha });
+    }
+
+    const tree = await this.request(`${base}/git/trees`, {
+      method: 'POST',
+      body: { base_tree: headCommit.tree.sha, tree: treeEntries },
+    });
+
+    const commit = await this.request(`${base}/git/commits`, {
+      method: 'POST',
+      body: { message, tree: tree.sha, parents: [headSha] },
+    });
+
+    await this.request(`${base}/git/refs/heads/${encPath(this.branch)}`, {
+      method: 'PATCH',
+      body: { sha: commit.sha, force: false },
+    });
+
+    return {
+      commit: {
+        sha: commit.sha,
+        html_url: `https://github.com/${this.owner}/${this.repo}/commit/${commit.sha}`,
+      },
+    };
+  }
+
   /** 写入文本文件，自动处理 sha */
   async putText(relPath, text, message) {
     const existing = await this.getFileTextOrNull(relPath);

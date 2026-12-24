@@ -32,6 +32,8 @@ const state = {
     SITE.background || {}
   ),
   configSha: null,
+  imageRefs: [],
+  pickIndex: null,
 };
 
 /* --------------------------------- 小工具 --------------------------------- */
@@ -733,25 +735,418 @@ async function handleBackgroundUpload(fileList) {
   $('bg-files').value = '';
 }
 
+/* --------------------------------- 正文图片 --------------------------------- */
+
+const IMG_STATUS = new Map(); // url -> { state: 'busy' | 'err', note }
+
+function classifyImageUrl(url) {
+  if (/^data:/i.test(url)) return 'data';
+  if (/^https?:\/\//i.test(url)) return 'remote';
+  if (/(^|\/)assets\/img\//.test(url)) return 'repo';
+  return 'local';
+}
+
+function scanImageRefs(body) {
+  const re = /!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+["'][^"']*["'])?\s*\)/g;
+  const out = [];
+  let m;
+  while ((m = re.exec(String(body || '')))) {
+    out.push({ alt: m[1], url: m[2], kind: classifyImageUrl(m[2]) });
+  }
+  return out;
+}
+
+function baseNameOf(path) {
+  const parts = String(path || '').split(/[\\/]/);
+  return parts[parts.length - 1] || '';
+}
+
+function refreshImageTasks() {
+  const wrap = $('img-tasks');
+  const list = $('img-task-list');
+  const bodyEl = $('post-body');
+  if (!wrap || !list || !bodyEl) return;
+
+  const refs = scanImageRefs(bodyEl.value);
+  state.imageRefs = refs;
+
+  if (!refs.length) {
+    wrap.hidden = true;
+    list.innerHTML = '';
+    return;
+  }
+  wrap.hidden = false;
+
+  const count = { repo: 0, remote: 0, local: 0, data: 0 };
+  refs.forEach((r) => {
+    count[r.kind] = (count[r.kind] || 0) + 1;
+  });
+  $('img-tasks-summary').textContent = `${refs.length} 张 · 仓库内 ${count.repo} · 远程 ${count.remote} · 待上传 ${count.local}`;
+
+  const KIND_LABEL = { repo: '仓库', remote: '外链', local: '本地', data: 'base64' };
+
+  list.innerHTML = refs
+    .map((r, i) => {
+      const st = IMG_STATUS.get(r.url) || {};
+      let status = '';
+      let action = '';
+
+      if (r.kind === 'repo') {
+        status = '<span class="img-task-status is-ok">仓库内 ✓</span>';
+      } else if (r.kind === 'data') {
+        status = '<span class="img-task-status">内嵌 data URL</span>';
+      } else if (r.kind === 'remote') {
+        if (st.state === 'busy') status = '<span class="img-task-status is-busy">转存中…</span>';
+        else if (st.state === 'err')
+          status = `<span class="img-task-status is-err" title="${escapeHtml(st.note || '')}">转存失败</span>`;
+        else status = '<span class="img-task-status">外链，可直接显示</span>';
+        action = `<button class="btn btn-sm" data-act="transcode" data-index="${i}" type="button">转存到仓库</button>`;
+      } else {
+        if (st.state === 'busy') status = '<span class="img-task-status is-busy">上传中…</span>';
+        else status = '<span class="img-task-status is-err">本地路径，发布后会裂图</span>';
+        action = `<button class="btn btn-sm" data-act="pick" data-index="${i}" type="button">选择文件</button>`;
+      }
+
+      return `<div class="img-task">
+  <span class="img-task-kind">${KIND_LABEL[r.kind] || r.kind}</span>
+  <code class="img-task-url" title="${escapeHtml(r.url)}">${escapeHtml(r.url)}</code>
+  ${status}
+  ${action}
+</div>`;
+    })
+    .join('');
+}
+
+function replaceImageUrl(oldUrl, newUrl) {
+  const el = $('post-body');
+  if (!el || !oldUrl) return;
+  const escaped = String(oldUrl).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('(!\\[[^\\]]*\\]\\()\\s*' + escaped, 'g');
+  const next = el.value.replace(re, (m, pre) => pre + newUrl);
+  if (next === el.value) return;
+  el.value = next;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+/** 文章配图：最长边 1800px，超过 900KB 才压缩；PNG 保持 PNG（避免文字发虚） */
+async function preparePostImage(file) {
+  const MAX = 1800;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch (err) {
+    return { blob: file, ext: extOfName(file.name, file.type) };
+  }
+  const isPng = /png/i.test(file.type || '') || /\.png$/i.test(file.name || '');
+  const scale = Math.min(1, MAX / Math.max(bitmap.width, bitmap.height));
+  if (scale === 1 && file.size <= 900 * 1024) {
+    return { blob: file, ext: extOfName(file.name, file.type) };
+  }
+
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(bitmap, 0, 0, w, h);
+
+  const type = isPng ? 'image/png' : 'image/jpeg';
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, type, 0.88));
+  if (blob && blob.size < file.size) return { blob, ext: isPng ? 'png' : 'jpg' };
+  return { blob: file, ext: extOfName(file.name, file.type) };
+}
+
+/** 上传一批图片到 assets/img/，返回 [{ file, url, alt }]（一次 commit） */
+async function uploadImageFiles(files) {
+  ensureConnected();
+  const prepared = [];
+
+  for (let i = 0; i < files.length; i += 1) {
+    const f = files[i];
+    const p = await preparePostImage(f);
+    const suffix = Math.random().toString(36).slice(2, 6);
+    const name = `${Date.now().toString(36)}-${suffix}-${safeFileName(f.name || 'image')}.${p.ext}`;
+    prepared.push({
+      file: f,
+      path: `assets/img/${name}`,
+      base64: await blobToBase64(p.blob),
+    });
+  }
+
+  try {
+    await state.client.putFiles(
+      prepared.map((x) => ({ path: x.path, base64: x.base64 })),
+      `img: upload ${prepared.length} image(s)`
+    );
+  } catch (err) {
+    // 批量提交失败（例如 Git Data API 不可用）→ 回退逐个提交
+    for (const x of prepared) {
+      await state.client.putFile(x.path, { base64: x.base64, message: `img: upload ${baseNameOf(x.path)}` });
+    }
+  }
+
+  return prepared.map((x) => ({
+    file: x.file,
+    url: `../${x.path}`,
+    alt: String(x.file.name || 'image').replace(/\.[^.]+$/, ''),
+  }));
+}
+
+function insertAtCursor(text) {
+  const el = $('post-body');
+  if (!el) return;
+  const start = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
+  const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : el.value.length;
+  const before = el.value.slice(0, start);
+  const after = el.value.slice(end);
+  const lead = before && !/\n$/.test(before) ? '\n' : '';
+  el.value = before + lead + text + after;
+  const pos = before.length + lead.length + text.length;
+  el.focus();
+  el.setSelectionRange(pos, pos);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+async function handleImageUpload(fileList) {
+  const files = Array.prototype.slice.call(fileList || []).filter((f) => /^image\//.test(f.type));
+  if (!files.length) return;
+  if (!ensureConnected()) return;
+
+  setMsg($('publish-msg'), `正在上传 ${files.length} 张图片…`, 'busy');
+  try {
+    const entries = await uploadImageFiles(files);
+    const md = entries.map((e) => `![${e.alt}](${e.url})`).join('\n');
+    insertAtCursor('\n' + md + '\n');
+    setMsg($('publish-msg'), `已上传 ${entries.length} 张图片到 assets/img/ 并插入正文。`, 'ok');
+  } catch (err) {
+    setMsg($('publish-msg'), `图片上传失败：${err.message}`, 'err');
+  }
+  refreshImageTasks();
+  refreshPreviewIfOpen();
+}
+
+function fileNameFromUrl(url) {
+  try {
+    const u = new URL(url);
+    const name = decodeURIComponent((u.pathname || '').split('/').pop() || '');
+    return name || 'image.png';
+  } catch (err) {
+    return 'image.png';
+  }
+}
+
+async function transcodeRemoteImage(url) {
+  if (!ensureConnected()) return false;
+  const bodyText = $('post-body').value;
+  if (bodyText.indexOf(url) === -1) return false;
+
+  IMG_STATUS.set(url, { state: 'busy' });
+  refreshImageTasks();
+
+  try {
+    const res = await fetch(url, { mode: 'cors', credentials: 'omit' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    if (!/^image\//.test(blob.type || '')) throw new Error('返回内容不是图片');
+
+    const file = new File([blob], fileNameFromUrl(url), { type: blob.type || 'image/png' });
+    const entries = await uploadImageFiles([file]);
+    replaceImageUrl(url, entries[0].url);
+    IMG_STATUS.delete(url);
+    return true;
+  } catch (err) {
+    IMG_STATUS.set(url, {
+      state: 'err',
+      note: `${err.message}（对方站点可能不允许跨域；保留外链也能正常显示）`,
+    });
+    return false;
+  } finally {
+    refreshImageTasks();
+  }
+}
+
+async function handleTaskLocalFiles(fileList) {
+  const files = Array.prototype.slice.call(fileList || []).filter((f) => /^image\//.test(f.type));
+  if (!files.length) return;
+  if (!ensureConnected()) return;
+
+  const refs = state.imageRefs || [];
+  const localRefs = refs.filter((r) => r.kind === 'local');
+  if (!localRefs.length) {
+    setMsg($('img-task-msg'), '正文里没有本地路径的图片。', 'err');
+    return;
+  }
+
+  const pickedTarget =
+    state.pickIndex != null && refs[state.pickIndex] && refs[state.pickIndex].kind === 'local'
+      ? refs[state.pickIndex]
+      : null;
+  state.pickIndex = null;
+
+  const pairs = [];
+  const unmatched = [];
+  const usedRefs = new Set();
+
+  files.forEach((f, i) => {
+    const base = baseNameOf(f.name).toLowerCase();
+    let hit = localRefs.find((r) => !usedRefs.has(r) && baseNameOf(r.url).toLowerCase() === base);
+    if (!hit && i === 0 && pickedTarget && !usedRefs.has(pickedTarget)) hit = pickedTarget;
+    if (!hit && localRefs.length === 1 && !usedRefs.has(localRefs[0])) hit = localRefs[0];
+    if (hit) {
+      usedRefs.add(hit);
+      pairs.push({ file: f, ref: hit });
+    } else {
+      unmatched.push(f.name);
+    }
+  });
+
+  if (!pairs.length) {
+    setMsg($('img-task-msg'), `没有匹配到正文里的图片名：${unmatched.join('、')}`, 'err');
+    return;
+  }
+
+  setMsg($('img-task-msg'), `正在上传 ${pairs.length} 张…`, 'busy');
+  try {
+    const entries = await uploadImageFiles(pairs.map((p) => p.file));
+    entries.forEach((e, i) => {
+      replaceImageUrl(pairs[i].ref.url, e.url);
+    });
+    setMsg(
+      $('img-task-msg'),
+      `已上传 ${entries.length} 张并替换正文链接${unmatched.length ? `；未匹配：${unmatched.join('、')}` : ''}。`,
+      'ok'
+    );
+  } catch (err) {
+    setMsg($('img-task-msg'), `上传失败：${err.message}`, 'err');
+  }
+  refreshImageTasks();
+}
+
+/* --------------------------------- 预览渲染 --------------------------------- */
+
+function renderPreviewNow() {
+  const target = $('preview');
+  const bodyEl = $('post-body');
+  if (!target || !bodyEl) return;
+  target.innerHTML = renderMarkdown(bodyEl.value);
+
+  // 预览里的仓库图片走 raw 地址，避免还没重新构建就加载不到
+  Array.prototype.forEach.call(target.querySelectorAll('img'), (img) => {
+    const src = img.getAttribute('src') || '';
+    if (state.client && /^(\.\.\/)?assets\/img\//.test(src)) {
+      img.setAttribute('src', state.client.rawUrl(src.replace(/^\.\.\//, ''), true));
+    }
+  });
+}
+
+/** 预览已打开时刷新内容（导入 / 上传图片后调用） */
+function refreshPreviewIfOpen() {
+  const wrap = $('preview-wrap');
+  if (!wrap || wrap.hidden) return;
+  renderPreviewNow();
+}
+
 /* --------------------------------- 编辑器辅助 --------------------------------- */
+
+function applyMdFormat(kind) {
+  const el = $('post-body');
+  if (!el) return;
+
+  const start = el.selectionStart;
+  const end = el.selectionEnd;
+  const selected = el.value.slice(start, end);
+
+  const fire = () => el.dispatchEvent(new Event('input', { bubbles: true }));
+
+  const replaceRange = (text, selStart, selEnd) => {
+    el.value = el.value.slice(0, start) + text + el.value.slice(end);
+    el.focus();
+    el.setSelectionRange(selStart, selEnd == null ? selStart : selEnd);
+    fire();
+  };
+
+  const wrap = (pre, suf, placeholder) => {
+    const inner = selected || placeholder;
+    replaceRange(pre + inner + suf, start + pre.length, start + pre.length + inner.length);
+  };
+
+  const PREFIX = { h2: '## ', h3: '### ', quote: '> ', ul: '- ', ol: '1. ' };
+
+  if (kind === 'bold') return wrap('**', '**', '加粗文字');
+  if (kind === 'italic') return wrap('*', '*', '斜体文字');
+  if (kind === 'code') return wrap('`', '`', 'code');
+  if (kind === 'codeblock') {
+    const inner = selected || '// code';
+    replaceRange('```\n' + inner + '\n```', start + 4, start + 4 + inner.length);
+    return;
+  }
+  if (kind === 'link' || kind === 'image') {
+    const isImage = kind === 'image';
+    const inner = selected || (isImage ? '图片说明' : '链接文字');
+    const text = (isImage ? '![' : '[') + inner + '](https://)';
+    const urlPos = start + (isImage ? 2 : 1) + inner.length + 2;
+    el.value = el.value.slice(0, start) + text + el.value.slice(end);
+    el.focus();
+    el.setSelectionRange(urlPos, urlPos + 8);
+    fire();
+    return;
+  }
+  if (kind === 'table') {
+    const tpl = '\n| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |\n';
+    el.value = el.value.slice(0, start) + tpl + el.value.slice(end);
+    el.focus();
+    const pos = start + tpl.length;
+    el.setSelectionRange(pos, pos);
+    fire();
+    return;
+  }
+  if (kind === 'hr') {
+    const tpl = '\n---\n';
+    el.value = el.value.slice(0, start) + tpl + el.value.slice(end);
+    el.focus();
+    const pos = start + tpl.length;
+    el.setSelectionRange(pos, pos);
+    fire();
+    return;
+  }
+  if (PREFIX[kind]) {
+    const prefix = PREFIX[kind];
+    const lineStart = el.value.lastIndexOf('\n', start - 1) + 1;
+    const selEnd = end > start ? end : start;
+    const nl = el.value.indexOf('\n', selEnd);
+    const lineEnd = nl === -1 ? el.value.length : nl;
+    const block = el.value.slice(lineStart, lineEnd);
+    const nextBlock = block
+      .split('\n')
+      .map((l) => prefix + l.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)?/, ''))
+      .join('\n');
+    el.value = el.value.slice(0, lineStart) + nextBlock + el.value.slice(lineEnd);
+    el.focus();
+    const pos = lineStart + nextBlock.length;
+    el.setSelectionRange(pos, pos);
+    fire();
+  }
+}
 
 function bindEditor() {
   const bodyEl = $('post-body');
 
+  /* ---- 预览 ---- */
   $('btn-preview').addEventListener('click', () => {
     const wrap = $('preview-wrap');
-    const target = $('preview');
-    const visible = !wrap.hidden;
-    if (visible) {
+    if (!wrap.hidden) {
       wrap.hidden = true;
       $('btn-preview').textContent = '预览';
       return;
     }
-    target.innerHTML = renderMarkdown(bodyEl.value);
+    renderPreviewNow();
     wrap.hidden = false;
     $('btn-preview').textContent = '收起预览';
+    refreshImageTasks();
   });
 
+  /* ---- 清空 ---- */
   $('btn-clear').addEventListener('click', () => {
     if (!confirm('清空当前编辑内容？')) return;
     $('post-title').value = '';
@@ -761,12 +1156,15 @@ function bindEditor() {
     bodyEl.value = '';
     lastAutoSlug = '';
     state.editingSlug = null;
+    IMG_STATUS.clear();
+    state.imageRefs = [];
     $('preview-wrap').hidden = true;
     $('btn-preview').textContent = '预览';
     setMsg($('publish-msg'), '', '');
+    refreshImageTasks();
   });
 
-  // 标题变化时联动 slug；一旦用户手工改过 slug 就不再覆盖
+  /* ---- 标题联动 slug ---- */
   const syncSlugFromTitle = () => {
     const el = $('post-slug');
     const current = el.value.trim();
@@ -786,9 +1184,10 @@ function bindEditor() {
     if ($('post-slug').value.trim() !== lastAutoSlug) lastAutoSlug = '';
   });
 
+  /* ---- 发布 ---- */
   $('btn-publish').addEventListener('click', publishPost);
 
-  // 导入本地 .md
+  /* ---- 导入本地 .md ---- */
   $('md-file').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
@@ -807,13 +1206,128 @@ function bindEditor() {
         if (!$('post-slug').value.trim()) $('post-slug').value = guessSlug($('post-title').value);
       }
       bodyEl.value = parsed.body || '';
-      setMsg($('publish-msg'), `已导入 ${file.name}，确认无误后点击「发布到 GitHub」。`, 'ok');
+      IMG_STATUS.clear();
+      refreshImageTasks();
+
+      const refs = state.imageRefs || [];
+      const localCount = refs.filter((r) => r.kind === 'local').length;
+      const remoteCount = refs.filter((r) => r.kind === 'remote').length;
+      let note = `已导入 ${file.name}`;
+      if (localCount) note += `，发现 ${localCount} 张本地图片待上传`;
+      if (remoteCount) note += `，发现 ${remoteCount} 张远程图片`;
+      note += '。图片可在「正文图片」面板里处理。';
+      setMsg($('publish-msg'), note, 'ok');
+      refreshPreviewIfOpen();
       e.target.value = '';
     };
     reader.readAsText(file, 'utf-8');
   });
 
-  // 编辑器内 Tab 缩进
+  /* ---- 工具栏 ---- */
+  const toolbar = $('md-toolbar');
+  if (toolbar) {
+    toolbar.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-md]');
+      if (!btn) return;
+      applyMdFormat(btn.getAttribute('data-md'));
+    });
+  }
+
+  /* ---- 上传图片（按钮 / 粘贴 / 拖拽） ---- */
+  $('md-image-file').addEventListener('change', (e) => {
+    handleImageUpload(e.target.files);
+    e.target.value = '';
+  });
+
+  bodyEl.addEventListener('paste', (e) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const files = [];
+    Array.prototype.forEach.call(cd.items || [], (it) => {
+      if (it.kind === 'file' && /^image\//.test(it.type)) {
+        const f = it.getAsFile();
+        if (f) files.push(f);
+      }
+    });
+    if (!files.length) return;
+    e.preventDefault();
+    handleImageUpload(files);
+  });
+
+  bodyEl.addEventListener('dragover', (e) => {
+    const types = (e.dataTransfer && e.dataTransfer.types) || [];
+    if (Array.prototype.indexOf.call(types, 'Files') !== -1) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  });
+
+  bodyEl.addEventListener('drop', (e) => {
+    const list = e.dataTransfer && e.dataTransfer.files;
+    if (!list || !list.length) return;
+    const files = Array.prototype.filter.call(list, (f) => /^image\//.test(f.type));
+    if (!files.length) return;
+    e.preventDefault();
+    handleImageUpload(files);
+  });
+
+  /* ---- 正文图片面板 ---- */
+  const taskList = $('img-task-list');
+  if (taskList) {
+    taskList.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const idx = Number(btn.getAttribute('data-index'));
+      const ref = (state.imageRefs || [])[idx];
+      if (!ref) return;
+      const act = btn.getAttribute('data-act');
+      if (act === 'pick') {
+        state.pickIndex = idx;
+        $('img-task-files').click();
+      } else if (act === 'transcode') {
+        transcodeRemoteImage(ref.url);
+      }
+    });
+  }
+
+  $('img-task-files').addEventListener('change', (e) => {
+    handleTaskLocalFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  $('btn-img-remote').addEventListener('click', async () => {
+    if (!ensureConnected()) return;
+    const remotes = (state.imageRefs || []).filter((r) => r.kind === 'remote');
+    if (!remotes.length) {
+      setMsg($('img-task-msg'), '正文里没有远程图片。', 'err');
+      return;
+    }
+    let ok = 0;
+    for (const r of remotes) {
+      // eslint-disable-next-line no-await-in-loop
+      const done = await transcodeRemoteImage(r.url);
+      if (done) ok += 1;
+    }
+    setMsg(
+      $('img-task-msg'),
+      ok === remotes.length
+        ? `已转存 ${ok} 张远程图片。`
+        : `已转存 ${ok}/${remotes.length} 张，其余被对方站点跨域限制，保留外链也能正常显示。`,
+      ok ? 'ok' : 'err'
+    );
+  });
+
+  /* ---- 正文变化时（防抖）扫描图片 + 刷新预览 ---- */
+  let scanTimer = null;
+  let previewTimer = null;
+  bodyEl.addEventListener('input', () => {
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(refreshImageTasks, 500);
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(refreshPreviewIfOpen, 700);
+  });
+
+  /* ---- 编辑器内 Tab 缩进 ---- */
   bodyEl.addEventListener('keydown', (e) => {
     if (e.key !== 'Tab') return;
     e.preventDefault();
