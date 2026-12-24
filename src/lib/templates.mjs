@@ -207,7 +207,7 @@ export function authorContent() {
           <div class="editor-tools">
             <label class="btn btn-sm file-btn">导入本地 .md<input id="md-file" type="file" accept=".md,.markdown,.txt" hidden></label>
             <label class="btn btn-sm file-btn">上传图片<input id="md-image-file" type="file" accept="image/*" multiple hidden></label>
-            <button id="btn-preview" class="btn btn-sm" type="button">预览</button>
+            <button id="btn-preview" class="btn btn-sm" type="button">隐藏预览</button>
             <button id="btn-clear" class="btn btn-sm" type="button">清空</button>
           </div>
         </div>
@@ -228,7 +228,13 @@ export function authorContent() {
           <button class="btn btn-sm md-btn" data-md="hr" type="button">分割线</button>
         </div>
 
-        <textarea id="post-body" class="editor" spellcheck="false" placeholder="## 小标题&#10;&#10;开始写作……"></textarea>
+        <div class="md-split" id="md-split">
+          <textarea id="post-body" class="editor" spellcheck="false" placeholder="## 小标题&#10;&#10;开始写作……"></textarea>
+          <div class="preview-wrap" id="preview-wrap">
+            <div class="preview-head"><span>实时预览</span><span class="hint">边写边看，图片直接显示</span></div>
+            <div class="prose" id="preview"></div>
+          </div>
+        </div>
         <p class="hint editor-hint">支持 GFM 常用语法；可以直接把图片<b>拖进编辑器</b>或 <b>Ctrl+V 粘贴截图</b>，会自动上传到 <code>assets/img/</code> 并插入图片链接。</p>
 
         <div class="img-tasks" id="img-tasks" hidden>
@@ -243,11 +249,6 @@ export function authorContent() {
             <span id="img-task-msg" class="msg"></span>
           </div>
         </div>
-      </div>
-
-      <div class="preview-wrap" id="preview-wrap" hidden>
-        <div class="editor-head"><span>预览</span></div>
-        <div class="prose" id="preview"></div>
       </div>
 
       <div class="row">

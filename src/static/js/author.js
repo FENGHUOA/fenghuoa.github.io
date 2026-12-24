@@ -278,6 +278,8 @@ function loadPostToEditor(post) {
   state.editingSlug = post.slug;
   lastAutoSlug = '';
   switchTab('write');
+  refreshImageTasks();
+  renderPreviewNow();
   setMsg($('publish-msg'), `已载入「${post.title}」，修改后点击「发布到 GitHub」即可覆盖更新。`, 'busy');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -1029,6 +1031,10 @@ function renderPreviewNow() {
   const target = $('preview');
   const bodyEl = $('post-body');
   if (!target || !bodyEl) return;
+  if (!bodyEl.value.trim()) {
+    target.innerHTML = '<p class="preview-empty">左边输入 Markdown，这里会实时渲染，图片也会直接显示。</p>';
+    return;
+  }
   target.innerHTML = renderMarkdown(bodyEl.value);
 
   // 预览里的仓库图片走 raw 地址，避免还没重新构建就加载不到
@@ -1043,7 +1049,7 @@ function renderPreviewNow() {
 /** 预览已打开时刷新内容（导入 / 上传图片后调用） */
 function refreshPreviewIfOpen() {
   const wrap = $('preview-wrap');
-  if (!wrap || wrap.hidden) return;
+  if (!wrap || wrap.hidden || wrap.offsetParent === null) return;
   renderPreviewNow();
 }
 
@@ -1134,17 +1140,24 @@ function bindEditor() {
 
   /* ---- 预览 ---- */
   $('btn-preview').addEventListener('click', () => {
-    const wrap = $('preview-wrap');
-    if (!wrap.hidden) {
-      wrap.hidden = true;
-      $('btn-preview').textContent = '预览';
-      return;
+    const split = $('md-split');
+    const collapsed = split.classList.toggle('is-collapsed');
+    $('btn-preview').textContent = collapsed ? '预览' : '隐藏预览';
+    if (!collapsed) {
+      renderPreviewNow();
+      refreshImageTasks();
     }
-    renderPreviewNow();
-    wrap.hidden = false;
-    $('btn-preview').textContent = '收起预览';
-    refreshImageTasks();
   });
+
+  // 拖拽调整编辑区高度时，预览区跟着等高
+  const bodyForSize = $('post-body');
+  if (window.ResizeObserver && bodyForSize) {
+    const ro = new ResizeObserver(() => {
+      const wrap = $('preview-wrap');
+      if (wrap && window.innerWidth > 900) wrap.style.height = `${bodyForSize.offsetHeight}px`;
+    });
+    ro.observe(bodyForSize);
+  }
 
   /* ---- 清空 ---- */
   $('btn-clear').addEventListener('click', () => {
@@ -1158,10 +1171,9 @@ function bindEditor() {
     state.editingSlug = null;
     IMG_STATUS.clear();
     state.imageRefs = [];
-    $('preview-wrap').hidden = true;
-    $('btn-preview').textContent = '预览';
     setMsg($('publish-msg'), '', '');
     refreshImageTasks();
+    renderPreviewNow();
   });
 
   /* ---- 标题联动 slug ---- */
@@ -1324,7 +1336,7 @@ function bindEditor() {
     clearTimeout(scanTimer);
     scanTimer = setTimeout(refreshImageTasks, 500);
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(refreshPreviewIfOpen, 700);
+    previewTimer = setTimeout(refreshPreviewIfOpen, 320);
   });
 
   /* ---- 编辑器内 Tab 缩进 ---- */
@@ -1429,6 +1441,9 @@ function init() {
     setPill('未连接', 'off');
     $('settings-card').open = true;
   }
+
+  // 初始渲染一次预览（空正文会显示占位提示）
+  renderPreviewNow();
 
   // 暴露给调试
   window.__authorState = state;
